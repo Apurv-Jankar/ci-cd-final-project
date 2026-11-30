@@ -1,0 +1,34 @@
+
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: counter-pipeline-run-
+spec:
+  pipelineRef:
+    name: counter-pipeline
+
+  taskRunTemplate:
+    serviceAccountName: pipeline
+
+  params:
+    - name: repo-url
+      value: https://github.com/Apurv-Jankar/ci-cd-final-project.git
+
+    - name: revision
+      value: main
+
+    - name: image
+      value: image-registry.openshift-image-registry.svc:5000/sn-labs-apurvjankar2/counter:latest
+
+  workspaces:
+    - name: shared-workspace
+      volumeClaimTemplate:
+        metadata:
+          name: counter-pipeline-workspace
+        spec:
+          accessModes:
+            - ReadWriteMany
+          storageClassName: skills-network-learner
+          resources:
+            requests:
+              storage: 1Gi

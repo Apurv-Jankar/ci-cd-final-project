@@ -1,30 +1,46 @@
 ---
-apiVersion: tekton.dev/v1
+apiVersion: tekton.dev/v1beta1
 kind: Task
 metadata:
   name: cleanup
 spec:
-  description: Clean up the source workspace.
+  description: This task will clean up a workspace by deleting all the files.
   workspaces:
     - name: source
   steps:
     - name: remove
       image: alpine:3
+      env:
+        - name: WORKSPACE_SOURCE_PATH
+          value: $(workspaces.source.path)
       workingDir: $(workspaces.source.path)
+      securityContext:
+        runAsNonRoot: false
+        runAsUser: 0
       script: |
-        #!/bin/sh
+        #!/usr/bin/env sh
         set -eu
-        echo "Cleaning workspace..."
-        find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-        echo "Workspace cleanup completed."
+        echo "Removing all files from ${WORKSPACE_SOURCE_PATH} ..."
+        # Delete any existing contents of the directory if it exists.
+        #
+        # We don't just "rm -rf ${WORKSPACE_SOURCE_PATH}" because ${WORKSPACE_SOURCE_PATH} might be "/"
+        # or the root of a mounted volume.
+        if [ -d "${WORKSPACE_SOURCE_PATH}" ] ; then
+          # Delete non-hidden files and directories
+          rm -rf "${WORKSPACE_SOURCE_PATH:?}"/*
+          # Delete files and directories starting with . but excluding ..
+          rm -rf "${WORKSPACE_SOURCE_PATH}"/.[!.]*
+          # Delete files and directories starting with .. plus any other character
+          rm -rf "${WORKSPACE_SOURCE_PATH}"/..?*
+        fi
 
 ---
-apiVersion: tekton.dev/v1
+apiVersion: tekton.dev/v1beta1
 kind: Task
 metadata:
   name: nose
 spec:
-  description: Run unit tests using the nose framework.
+  description: This task will unit test with testing framework nose
   workspaces:
     - name: source
   params:
@@ -42,136 +58,4 @@ spec:
         python -m pip install --upgrade pip wheel
         pip install -r requirements.txt
         nosetests $(params.args)
-
----
-apiVersion: tekton.dev/v1
-kind: Task
-metadata:
-  name: flake8
-spec:
-  description: Run Flake8 linting on the Python application.
-  workspaces:
-    - name: source
-  steps:
-    - name: lint
-      image: python:3.9-slim
-      workingDir: $(workspaces.source.path)
-      script: |
-        #!/bin/bash
-        set -e
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
-        flake8 service tests
-
-
----
-apiVersion: tekton.dev/v1
-kind: Task
-metadata:
-  name: buildah
-spec:
-  description: Build and push the counter application image.
-  workspaces:
-    - name: source
-  params:
-    - name: IMAGE
-      description: The destination container image.
-      type: string
-  steps:
-    - name: build-and-push
-      image: quay.io/buildah/stable:v1.35.0
-      workingDir: $(workspaces.source.path)
-      securityContext:
-        privileged: true
-      script: |
-        #!/bin/sh
-        set -eu
-
-        echo "Building counter application image..."
-
-        buildah bud \
-          --storage-driver=vfs \
-          --tls-verify=false \
-          -f Dockerfile \
-          -t "$(params.IMAGE)" .
-
-        echo "Pushing image to OpenShift registry..."
-
-        buildah push \
-          --storage-driver=vfs \
-          --tls-verify=false \
-          --authfile=/tekton/home/.docker/config.json \
-          "$(params.IMAGE)" \
-          "docker://$(params.IMAGE)"
-
-        echo "Image build and push completed."
-
----
-apiVersion: tekton.dev/v1
-kind: Task
-metadata:
-  name: git-clone
-spec:
-  description: Clone the application source code from GitHub.
-  workspaces:
-    - name: output
-  params:
-    - name: url
-      type: string
-      description: Git repository URL
-    - name: revision
-      type: string
-      description: Git branch to clone
-      default: main
-  steps:
-    - name: clone
-      image: alpine/git:2.45.2
-      workingDir: $(workspaces.output.path)
-      script: |
-        #!/bin/sh
-        set -eu
-
-        echo "Cloning application repository..."
-
-        git clone \
-          --depth 1 \
-          --branch "$(params.revision)" \
-          "$(params.url)" .
-
-        echo "Repository cloned successfully."
-
----
-apiVersion: tekton.dev/v1
-kind: Task
-metadata:
-  name: deploy
-spec:
-  description: Deploy the counter application to OpenShift.
-  params:
-    - name: IMAGE
-      description: Container image to deploy
-      type: string
-  steps:
-    - name: deploy
-      image: registry.access.redhat.com/openshift4/ose-cli:latest
-      script: |
-        #!/bin/sh
-        set -eu
-
-        echo "Deploying counter application..."
-
-        oc create deployment counter \
-          --image="$(params.IMAGE)" \
-          --dry-run=client -o yaml | oc apply -f -
-
-        oc set env deployment/counter PORT=8000
-
-        oc expose deployment counter \
-          --port=8000 \
-          --target-port=8000 \
-          --name=counter \
-          --dry-run=client -o yaml | oc apply -f -
-
-        oc get route counter || oc expose service counter --name=counter
-
-        echo "Deployment completed."
+...

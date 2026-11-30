@@ -1,0 +1,184 @@
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: cleanup
+spec:
+  description: Clean up the source workspace.
+  workspaces:
+    - name: source
+  steps:
+    - name: remove
+      image: alpine:3
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -eu
+        echo "Cleaning workspace..."
+        find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+        echo "Workspace cleanup completed."
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: nose
+spec:
+  description: Run unit tests using the nose framework.
+  workspaces:
+    - name: source
+  params:
+    - name: args
+      description: Arguments to pass to nose
+      type: string
+      default: "-v"
+  steps:
+    - name: nosetests
+      image: python:3.9-slim
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/bash
+        set -e
+        python -m pip install --upgrade pip wheel
+        pip install -r requirements.txt
+        nosetests $(params.args)
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: flake8
+spec:
+  description: Run Flake8 linting on the Python application.
+  workspaces:
+    - name: source
+  steps:
+    - name: lint
+      image: python:3.9-slim
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/bash
+        set -e
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        flake8 service tests
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: buildah
+spec:
+  description: Build and push the counter application image.
+
+  params:
+    - name: IMAGE
+      type: string
+      description: The destination container image.
+
+  workspaces:
+    - name: source
+
+  steps:
+    - name: build-and-push
+      image: quay.io/buildah/stable:v1.35.0
+      workingDir: $(workspaces.source.path)
+
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+
+      script: |
+        #!/bin/sh
+        set -eu
+
+        echo "Building counter application image..."
+
+        buildah bud \
+          --storage-driver=vfs \
+          --isolation=chroot \
+          --userns=host \
+          --tls-verify=false \
+          -f Dockerfile \
+          -t "$(params.IMAGE)" .
+
+        echo "Pushing image to OpenShift registry..."
+
+        buildah push \
+          --storage-driver=vfs \
+          --tls-verify=false \
+          --authfile=/tekton/home/.docker/config.json \
+          "$(params.IMAGE)" \
+          "docker://$(params.IMAGE)"
+
+        echo "Image build and push completed."
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+spec:
+  description: Clone the application source code from GitHub.
+  workspaces:
+    - name: output
+  params:
+    - name: url
+      type: string
+      description: Git repository URL
+    - name: revision
+      type: string
+      description: Git branch to clone
+      default: main
+  steps:
+    - name: clone
+      image: alpine/git:2.45.2
+      workingDir: $(workspaces.output.path)
+      script: |
+        #!/bin/sh
+        set -eu
+
+        echo "Cloning application repository..."
+
+        git clone \
+          --depth 1 \
+          --branch "$(params.revision)" \
+          "$(params.url)" .
+
+        echo "Repository cloned successfully."
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: deploy
+spec:
+  description: Deploy the counter application to OpenShift.
+  params:
+    - name: IMAGE
+      description: Container image to deploy
+      type: string
+  steps:
+    - name: deploy
+      image: registry.access.redhat.com/openshift4/ose-cli:latest
+      script: |
+        #!/bin/sh
+        set -eu
+
+        echo "Deploying counter application..."
+
+        oc create deployment counter \
+          --image="$(params.IMAGE)" \
+          --dry-run=client -o yaml | oc apply -f -
+
+        oc set env deployment/counter PORT=8000
+
+        oc expose deployment counter \
+          --port=8000 \
+          --target-port=8000 \
+          --name=counter \
+          --dry-run=client -o yaml | oc apply -f -
+
+        oc get route counter || oc expose service counter --name=counter
+
+        echo "Deployment completed."
