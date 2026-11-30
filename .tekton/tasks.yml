@@ -139,3 +139,39 @@ spec:
           "$(params.url)" .
 
         echo "Repository cloned successfully."
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: deploy
+spec:
+  description: Deploy the counter application to OpenShift.
+  params:
+    - name: IMAGE
+      description: Container image to deploy
+      type: string
+  steps:
+    - name: deploy
+      image: registry.access.redhat.com/openshift4/ose-cli:latest
+      script: |
+        #!/bin/sh
+        set -eu
+
+        echo "Deploying counter application..."
+
+        oc create deployment counter \
+          --image="$(params.IMAGE)" \
+          --dry-run=client -o yaml | oc apply -f -
+
+        oc set env deployment/counter PORT=8000
+
+        oc expose deployment counter \
+          --port=8000 \
+          --target-port=8000 \
+          --name=counter \
+          --dry-run=client -o yaml | oc apply -f -
+
+        oc get route counter || oc expose service counter --name=counter
+
+        echo "Deployment completed."

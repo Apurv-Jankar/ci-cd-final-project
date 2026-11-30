@@ -1,0 +1,95 @@
+
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: counter-pipeline
+spec:
+  description: CI/CD pipeline for the Counter REST API.
+
+  params:
+    - name: repo-url
+      type: string
+      description: GitHub repository URL
+      default: https://github.com/Apurv-Jankar/ci-cd-final-project.git
+
+    - name: revision
+      type: string
+      description: Git branch
+      default: main
+
+    - name: image
+      type: string
+      description: Destination container image
+      default: image-registry.openshift-image-registry.svc:5000/sn-labs-apurvjankar2/counter:latest
+
+  workspaces:
+    - name: shared-workspace
+
+  tasks:
+    # Step 1: Clean workspace
+    - name: cleanup
+      taskRef:
+        name: cleanup
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    # Step 2: Clone GitHub repository
+    - name: clone
+      runAfter:
+        - cleanup
+      taskRef:
+        name: git-clone
+      params:
+        - name: url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: shared-workspace
+
+    # Step 3: Run Flake8
+    - name: lint
+      runAfter:
+        - clone
+      taskRef:
+        name: flake8
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    # Step 4: Run Nose unit tests
+    - name: test
+      runAfter:
+        - lint
+      taskRef:
+        name: nose
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    # Step 5: Build and push image
+    - name: build
+      runAfter:
+        - test
+      taskRef:
+        name: buildah
+      params:
+        - name: IMAGE
+          value: $(params.image)
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    # Step 6: Deploy application
+    - name: deploy
+      runAfter:
+        - build
+      taskRef:
+        name: deploy
+      params:
+        - name: IMAGE
+          value: $(params.image)
+
