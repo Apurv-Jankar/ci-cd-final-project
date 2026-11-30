@@ -105,3 +105,37 @@ spec:
           "docker://$(params.IMAGE)"
 
         echo "Image build and push completed."
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+spec:
+  description: Clone the application source code from GitHub.
+  workspaces:
+    - name: output
+  params:
+    - name: url
+      type: string
+      description: Git repository URL
+    - name: revision
+      type: string
+      description: Git branch to clone
+      default: main
+  steps:
+    - name: clone
+      image: alpine/git:2.45.2
+      workingDir: $(workspaces.output.path)
+      script: |
+        #!/bin/sh
+        set -eu
+
+        echo "Cloning application repository..."
+
+        git clone \
+          --depth 1 \
+          --branch "$(params.revision)" \
+          "$(params.url)" .
+
+        echo "Repository cloned successfully."
